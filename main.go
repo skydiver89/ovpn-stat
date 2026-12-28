@@ -79,10 +79,9 @@ type TemplateData struct {
 }
 
 type Summary struct {
-	Users     int
-	Online    int
-	Sessions  int
-	TotalTime string
+	Users    int
+	Online   int
+	Sessions int
 }
 
 type UserStat struct {
@@ -163,8 +162,6 @@ func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 		GeneratedAt: time.Now().Format("15:04:05"),
 	}
 
-	var totalTime time.Duration
-
 	for user, intervals := range stat {
 		userStat := UserStat{
 			Name:     user,
@@ -201,7 +198,6 @@ func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 			userStat.Sessions = append(userStat.Sessions, sessionInterval)
 		}
 
-		totalTime += userTime
 		userStat.TotalTime = formatTotal(userTime)
 		if userStat.HasActive {
 			userStat.LastSeen = "в сети"
@@ -224,7 +220,6 @@ func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 	})
 
 	data.Summary.Users = len(data.Users)
-	data.Summary.TotalTime = formatTotal(totalTime)
 
 	return data
 }
