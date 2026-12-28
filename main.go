@@ -79,9 +79,11 @@ type TemplateData struct {
 }
 
 type Summary struct {
-	Users    int
-	Online   int
-	Sessions int
+	Users           int
+	Online          int
+	Sessions        int
+	LastConnectUser string
+	LastConnectTime string
 }
 
 type UserStat struct {
@@ -156,11 +158,24 @@ func formatTime(t time.Time) string {
 	return t.Format("02.01.2006 15:04:05")
 }
 
+// formatShortTime — компактная метка для сводки: только время, если событие
+// сегодня, иначе дата и время.
+func formatShortTime(t time.Time) string {
+	now := time.Now()
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("02.01 15:04")
+}
+
 func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 	data := TemplateData{
 		Users:       make([]UserStat, 0, len(stat)),
 		GeneratedAt: time.Now().Format("15:04:05"),
 	}
+
+	var lastStart time.Time
+	var lastUser string
 
 	for user, intervals := range stat {
 		userStat := UserStat{
@@ -173,6 +188,11 @@ func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 		var lastEnd time.Time
 
 		for _, interval := range intervals {
+			if interval.start.After(lastStart) {
+				lastStart = interval.start
+				lastUser = user
+			}
+
 			isActive := interval.end.IsZero()
 			if isActive {
 				userStat.HasActive = true
@@ -220,6 +240,11 @@ func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
 	})
 
 	data.Summary.Users = len(data.Users)
+	data.Summary.LastConnectUser = "—"
+	if !lastStart.IsZero() {
+		data.Summary.LastConnectUser = lastUser
+		data.Summary.LastConnectTime = formatShortTime(lastStart)
+	}
 
 	return data
 }
