@@ -6,4 +6,4 @@ LDFLAGS := '-w -s -X "main.VERSION=$(VERSION)" -X "main.GITREV=$(GITREV)" -X "ma
 .ONESHELL:
 all:
 	mkdir -p build
-	CGO_ENABLED=0 go build -ldflags=$(LDFLAGS)
+	CGO_ENABLED=0 go build -tags nomsgpack -ldflags=$(LDFLAGS)

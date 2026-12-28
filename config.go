@@ -14,6 +14,9 @@ type Config struct {
 type Server struct {
 	Log  string `yaml:"log"`
 	Port string `yaml:"port"`
+	// DuplicateCN соответствует опции --duplicate-cn сервера OpenVPN:
+	// разрешены ли одновременные сессии одного пользователя с разных устройств.
+	DuplicateCN bool `yaml:"duplicate_cn"`
 }
 
 type Auth struct {

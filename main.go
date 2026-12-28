@@ -1,12 +1,14 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -52,13 +54,15 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.Default()
 	router.LoadHTMLGlob("templates/*.html")
-	router.Static("/images", "./images")
-	router.StaticFile("/favicon.png", "./images/favicon.png")
 
-	// Применяем аутентификацию только если указаны username и password
+	// Аутентификация подключается до регистрации маршрутов,
+	// иначе она не действует на статику и favicon.
 	if config.Auth.Username != "" && config.Auth.Password != "" {
 		router.Use(authMiddleware())
 	}
+
+	router.Static("/images", "./images")
+	router.StaticFile("/favicon.png", "./images/favicon.png")
 
 	router.GET("/", mainPage)
 	err = router.Run("0.0.0.0:" + config.Server.Port)
@@ -67,14 +71,27 @@ func main() {
 	}
 }
 
-// TemplateData структуры для шаблона
 type TemplateData struct {
-	Stats map[string]UserSessions
+	Users       []UserStat
+	Summary     Summary
+	GeneratedAt string
+	Error       string
 }
 
-type UserSessions struct {
+type Summary struct {
+	Users     int
+	Online    int
+	Sessions  int
+	TotalTime string
+}
+
+type UserStat struct {
+	Name      string
+	Initial   string
 	HasActive bool
-	Intervals []SessionInterval
+	Sessions  []SessionInterval
+	TotalTime string
+	LastSeen  string
 }
 
 type SessionInterval struct {
@@ -82,15 +99,24 @@ type SessionInterval struct {
 	StartFormatted string
 	EndFormatted   string
 	Duration       string
+	StartUnix      int64
+	EndUnix        int64
+	Remote         string
+}
+
+func sessionDuration(start, end time.Time) time.Duration {
+	if end.IsZero() {
+		end = time.Now()
+	}
+	duration := end.Sub(start)
+	if duration < 0 {
+		return 0
+	}
+	return duration
 }
 
 func formatDuration(start, end time.Time) string {
-	var duration time.Duration
-	if end.IsZero() {
-		duration = time.Since(start)
-	} else {
-		duration = end.Sub(start)
-	}
+	duration := sessionDuration(start, end)
 
 	hours := int(duration.Hours())
 	minutes := int(duration.Minutes()) % 60
@@ -104,6 +130,26 @@ func formatDuration(start, end time.Time) string {
 	return fmt.Sprintf("%dс", seconds)
 }
 
+func formatTotal(duration time.Duration) string {
+	if duration <= 0 {
+		return "0м"
+	}
+	days := int(duration.Hours()) / 24
+	hours := int(duration.Hours()) % 24
+	minutes := int(duration.Minutes()) % 60
+
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dд %dч %dм", days, hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dч %dм", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dм", minutes)
+	default:
+		return fmt.Sprintf("%dс", int(duration.Seconds()))
+	}
+}
+
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return "—"
@@ -112,75 +158,113 @@ func formatTime(t time.Time) string {
 }
 
 func prepareTemplateData(stat map[string][]timeInterval) TemplateData {
-	templateStats := make(map[string]UserSessions)
+	data := TemplateData{
+		Users:       make([]UserStat, 0, len(stat)),
+		GeneratedAt: time.Now().Format("15:04:05"),
+	}
+
+	var totalTime time.Duration
 
 	for user, intervals := range stat {
-		userSessions := UserSessions{
-			Intervals: make([]SessionInterval, 0, len(intervals)),
+		userStat := UserStat{
+			Name:     user,
+			Initial:  string([]rune(user)[:1]),
+			Sessions: make([]SessionInterval, 0, len(intervals)),
 		}
+
+		var userTime time.Duration
+		var lastEnd time.Time
 
 		for _, interval := range intervals {
 			isActive := interval.end.IsZero()
 			if isActive {
-				userSessions.HasActive = true
+				userStat.HasActive = true
+			} else if interval.end.After(lastEnd) {
+				lastEnd = interval.end
 			}
+
+			duration := sessionDuration(interval.start, interval.end)
+			userTime += duration
 
 			sessionInterval := SessionInterval{
 				IsActive:       isActive,
 				StartFormatted: formatTime(interval.start),
 				EndFormatted:   formatTime(interval.end),
 				Duration:       formatDuration(interval.start, interval.end),
+				StartUnix:      interval.start.Unix(),
+				Remote:         interval.remote,
+			}
+			if !isActive {
+				sessionInterval.EndUnix = interval.end.Unix()
 			}
 
-			userSessions.Intervals = append(userSessions.Intervals, sessionInterval)
+			userStat.Sessions = append(userStat.Sessions, sessionInterval)
 		}
 
-		templateStats[user] = userSessions
+		totalTime += userTime
+		userStat.TotalTime = formatTotal(userTime)
+		if userStat.HasActive {
+			userStat.LastSeen = "в сети"
+		} else {
+			userStat.LastSeen = formatTime(lastEnd)
+		}
+
+		data.Users = append(data.Users, userStat)
+		data.Summary.Sessions += len(intervals)
+		if userStat.HasActive {
+			data.Summary.Online++
+		}
 	}
 
-	return TemplateData{Stats: templateStats}
+	sort.SliceStable(data.Users, func(i, j int) bool {
+		if data.Users[i].HasActive != data.Users[j].HasActive {
+			return data.Users[i].HasActive
+		}
+		return data.Users[i].Name < data.Users[j].Name
+	})
+
+	data.Summary.Users = len(data.Users)
+	data.Summary.TotalTime = formatTotal(totalTime)
+
+	return data
 }
 
 func authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		auth := c.GetHeader("Authorization")
-		if auth == "" {
+		unauthorized := func() {
 			c.Header("WWW-Authenticate", `Basic realm="OpenVPN Statistics"`)
 			c.AbortWithStatus(http.StatusUnauthorized)
+		}
+
+		auth := c.GetHeader("Authorization")
+		if auth == "" {
+			unauthorized()
 			return
 		}
 
 		// Проверяем формат "Basic base64(username:password)"
 		parts := strings.SplitN(auth, " ", 2)
-		if len(parts) != 2 || parts[0] != "Basic" {
-			c.Header("WWW-Authenticate", `Basic realm="OpenVPN Statistics"`)
-			c.AbortWithStatus(http.StatusUnauthorized)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Basic") {
+			unauthorized()
 			return
 		}
 
-		// Декодируем base64
 		decoded, err := base64.StdEncoding.DecodeString(parts[1])
 		if err != nil {
-			c.Header("WWW-Authenticate", `Basic realm="OpenVPN Statistics"`)
-			c.AbortWithStatus(http.StatusUnauthorized)
+			unauthorized()
 			return
 		}
 
-		// Разделяем username:password
 		credentials := strings.SplitN(string(decoded), ":", 2)
 		if len(credentials) != 2 {
-			c.Header("WWW-Authenticate", `Basic realm="OpenVPN Statistics"`)
-			c.AbortWithStatus(http.StatusUnauthorized)
+			unauthorized()
 			return
 		}
 
-		username := credentials[0]
-		password := credentials[1]
-
-		// Проверяем учетные данные
-		if username != config.Auth.Username || password != config.Auth.Password {
-			c.Header("WWW-Authenticate", `Basic realm="OpenVPN Statistics"`)
-			c.AbortWithStatus(http.StatusUnauthorized)
+		userOK := subtle.ConstantTimeCompare([]byte(credentials[0]), []byte(config.Auth.Username))
+		passOK := subtle.ConstantTimeCompare([]byte(credentials[1]), []byte(config.Auth.Password))
+		if userOK != 1 || passOK != 1 {
+			unauthorized()
 			return
 		}
 
@@ -189,7 +273,12 @@ func authMiddleware() gin.HandlerFunc {
 }
 
 func mainPage(c *gin.Context) {
-	stat := readStat()
-	templateData := prepareTemplateData(stat)
-	c.HTML(http.StatusOK, "index.html", templateData)
+	stat, err := readStat()
+	if err != nil {
+		data := prepareTemplateData(nil)
+		data.Error = fmt.Sprintf("Не удалось прочитать лог %q: %v", config.Server.Log, err)
+		c.HTML(http.StatusInternalServerError, "index.html", data)
+		return
+	}
+	c.HTML(http.StatusOK, "index.html", prepareTemplateData(stat))
 }

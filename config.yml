@@ -1,6 +1,9 @@
 server:
   log: server.log
   port: 9999
+  # true, если сервер OpenVPN запущен с --duplicate-cn
+  # (несколько одновременных сессий одного пользователя)
+  duplicate_cn: false
 
 auth:
   username: admin
