@@ -85,14 +85,40 @@ func TestCollectStat(t *testing.T) {
 			}},
 		},
 		{
-			name: "сообщение MULTI о сбросе прежних сессий",
+			name: "MULTI-предупреждение без префикса не закрывает новую сессию",
 			log: `2026-01-18 10:00:00 u1/1.1.1.1:1000 [u1] Peer Connection Initiated with [AF_INET]1.1.1.1:1000
-2026-01-18 10:05:00 u1/2.2.2.2:2000 [u1] Peer Connection Initiated with [AF_INET]2.2.2.2:2000
-2026-01-18 10:05:00 u1/2.2.2.2:2000 MULTI: new connection by client 'u1' will cause previous active sessions by this client to be dropped.  Remember to use the --duplicate-cn option if you want multiple clients using the same certificate or username to concurrently connect.`,
-			duplicateCN: true,
+2026-01-18 10:05:00 2.2.2.2:2000 [u1] Peer Connection Initiated with [AF_INET]2.2.2.2:2000
+2026-01-18 10:05:00 MULTI: new connection by client 'u1' will cause previous active sessions by this client to be dropped.  Remember to use the --duplicate-cn option if you want multiple clients using the same certificate or username to concurrently connect.
+2026-01-18 10:10:00 u1/2.2.2.2:2000 SIGUSR1[soft,ping-restart] received, client-instance restarting`,
 			want: map[string][]timeInterval{"u1": {
 				iv(at(10, 0, 0), at(10, 5, 0), "1.1.1.1:1000"),
-				iv(at(10, 5, 0), time.Time{}, "2.2.2.2:2000"),
+				iv(at(10, 5, 0), at(10, 10, 0), "2.2.2.2:2000"),
+			}},
+		},
+		{
+			name: "подключение без префикса инстанса закрывается строкой с префиксом",
+			log: `2026-01-18 10:00:00 Initialization Sequence Completed
+2026-01-18 10:00:05 1.1.1.1:1000 [u1] Peer Connection Initiated with [AF_INET]1.1.1.1:1000
+2026-01-18 10:05:00 u1/1.1.1.1:1000 Connection reset, restarting [0]
+2026-01-18 10:05:00 u1/1.1.1.1:1000 SIGUSR1[soft,connection-reset] received, client-instance restarting`,
+			want: map[string][]timeInterval{"u1": {iv(at(10, 0, 5), at(10, 5, 0), "1.1.1.1:1000")}},
+		},
+		{
+			name: "смена сети: подключения без префикса не слипаются",
+			log: `2026-01-18 10:00:00 1.1.1.1:1000 [u1] Peer Connection Initiated with [AF_INET]1.1.1.1:1000
+2026-01-18 10:05:00 u1/1.1.1.1:1000 Connection reset, restarting [0]
+2026-01-18 10:05:00 u1/1.1.1.1:1000 SIGUSR1[soft,connection-reset] received, client-instance restarting
+2026-01-18 10:05:10 2.2.2.2:2000 [u1] Peer Connection Initiated with [AF_INET]2.2.2.2:2000
+2026-01-18 10:06:00 1.1.1.1:3000 [u1] Peer Connection Initiated with [AF_INET]1.1.1.1:3000
+2026-01-18 10:06:00 MULTI: new connection by client 'u1' will cause previous active sessions by this client to be dropped.  Remember to use the --duplicate-cn option if you want multiple clients using the same certificate or username to concurrently connect.
+2026-01-18 10:09:00 u1/1.1.1.1:3000 Connection reset, restarting [-1]
+2026-01-18 10:09:00 u1/1.1.1.1:3000 SIGUSR1[soft,connection-reset] received, client-instance restarting
+2026-01-18 10:09:01 3.3.3.3:4000 [u1] Peer Connection Initiated with [AF_INET]3.3.3.3:4000`,
+			want: map[string][]timeInterval{"u1": {
+				iv(at(10, 0, 0), at(10, 5, 0), "1.1.1.1:1000"),
+				iv(at(10, 5, 10), at(10, 6, 0), "2.2.2.2:2000"),
+				iv(at(10, 6, 0), at(10, 9, 0), "1.1.1.1:3000"),
+				iv(at(10, 9, 1), time.Time{}, "3.3.3.3:4000"),
 			}},
 		},
 		{

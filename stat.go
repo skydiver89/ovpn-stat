@@ -83,6 +83,18 @@ func (b *statBuilder) close(s *session, ts time.Time) {
 }
 
 func (b *statBuilder) connect(e logEntry) {
+	// Первое подключение после старта сервера пишется без префикса "user/":
+	// "ip:port [cn] Peer Connection Initiated with [AF_INET]ip:port".
+	// Ключ инстанса собираем из адреса в сообщении, иначе все такие сессии
+	// слипаются в один пустой ключ и последующие отключения (они уже с
+	// префиксом) не находят свою сессию.
+	if e.instance == "" {
+		if m := connectAddrRe.FindStringSubmatch(e.msg); m != nil {
+			e.remote = m[1]
+			e.instance = e.user + "/" + m[1]
+		}
+	}
+
 	// Тот же инстанс объявил соединение повторно (смена адреса, повторное
 	// рукопожатие) — сессия продолжается, новую не заводим.
 	if s := b.findOpen(e.user, e.instance); s != nil {
@@ -91,7 +103,12 @@ func (b *statBuilder) connect(e logEntry) {
 	}
 
 	// Без --duplicate-cn сервер не держит две сессии одного пользователя:
-	// новое подключение означает, что предыдущие оборвались.
+	// новое подключение означает, что предыдущие оборвались. Предупреждение
+	// "MULTI: new connection by client ... will cause previous active sessions
+	// ... to be dropped" отдельно не обрабатываем: OpenVPN пишет его только
+	// в этом режиме (multi_delete_dup) и уже после строки о подключении,
+	// причём без префикса инстанса — закрывать по нему нельзя, попадёт и новая
+	// сессия.
 	if !b.duplicateCN {
 		for _, s := range append([]*session(nil), b.open[e.user]...) {
 			b.close(s, e.ts)
@@ -115,14 +132,6 @@ func (b *statBuilder) disconnect(e logEntry) {
 		s = list[0]
 	}
 	b.close(s, e.ts)
-}
-
-func (b *statBuilder) dropOthers(e logEntry) {
-	for _, s := range append([]*session(nil), b.open[e.user]...) {
-		if s.instance != e.instance {
-			b.close(s, e.ts)
-		}
-	}
 }
 
 // "peer N (user) floated from <старый адрес> to <новый адрес>"
@@ -163,10 +172,6 @@ func (b *statBuilder) process(e logEntry) {
 	case strings.Contains(e.msg, "Peer Connection Initiated"):
 		if e.user != "" {
 			b.connect(e)
-		}
-	case strings.Contains(e.msg, "will cause previous active sessions by this client to be dropped"):
-		if e.user != "" {
-			b.dropOthers(e)
 		}
 	case strings.Contains(e.msg, "floated from"):
 		if e.user != "" {

@@ -18,9 +18,10 @@ type logEntry struct {
 }
 
 var (
-	logLineRe    = regexp.MustCompile(`^(?:.*?\s)?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.*)$`)
-	instanceRe   = regexp.MustCompile(`^([^\s/\[]+)/(\S+)\s+(.*)$`)
-	commonNameRe = regexp.MustCompile(`^(?:\S+\s+){0,2}\[([^\]]+)\]\s*(.*)$`)
+	logLineRe     = regexp.MustCompile(`^(?:.*?\s)?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.*)$`)
+	instanceRe    = regexp.MustCompile(`^([^\s/\[]+)/(\S+)\s+(.*)$`)
+	commonNameRe  = regexp.MustCompile(`^(?:\S+\s+){0,2}\[([^\]]+)\]\s*(.*)$`)
+	connectAddrRe = regexp.MustCompile(`Peer Connection Initiated with \[AF_INET6?\](\S+)`)
 )
 
 func parseLogLine(logLine string) (logEntry, error) {
